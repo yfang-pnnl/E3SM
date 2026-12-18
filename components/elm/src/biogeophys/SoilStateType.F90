@@ -4,6 +4,7 @@ module SoilStateType
   !------------------------------------------------------------------------------
   ! !USES:
   use shr_kind_mod    , only : r8 => shr_kind_r8
+  use shr_const_mod   , only : SHR_CONST_PI
   use shr_log_mod     , only : errMsg => shr_log_errMsg
   use decompMod       , only : bounds_type
   use abortutils      , only : endrun
@@ -55,6 +56,7 @@ module SoilStateType
      real(r8), pointer :: fdepth_col           (:)   ! col e-folding depth of soil properties below 1.5 m (FDEPTH) [m]
      real(r8), pointer :: hksat_lat_ref_col    (:)   ! col undecayed hksat of the deepest layer with node <= 1.5 m [mm/s]
      real(r8), pointer :: hksat_top_ref_col    (:)   ! col undecayed hksat of the top layer [mm/s]
+     real(r8), pointer :: klat_factor_col      (:)   ! col ASAP lateral/vertical K ratio from the texture of the hksat_lat_ref layer [-]
      real(r8), pointer :: riv_width_col        (:)   ! col river width of the grid cell (RIV_WIDTH) [m]
      real(r8), pointer :: riv_length_col       (:)   ! col river length in the grid cell (RIV_LENGTH) [m]
      real(r8), pointer :: riv_depth_col        (:)   ! col bankfull river depth (RIV_DEPTH) [m]
@@ -170,6 +172,7 @@ contains
     allocate(this%fdepth_col           (begc:endc))                     ; this%fdepth_col           (:)   = 100._r8
     allocate(this%hksat_lat_ref_col    (begc:endc))                     ; this%hksat_lat_ref_col    (:)   = 0._r8
     allocate(this%hksat_top_ref_col    (begc:endc))                     ; this%hksat_top_ref_col    (:)   = 0._r8
+    allocate(this%klat_factor_col      (begc:endc))                     ; this%klat_factor_col      (:)   = 1._r8
     allocate(this%riv_width_col        (begc:endc))                     ; this%riv_width_col        (:)   = 0._r8
     allocate(this%riv_length_col       (begc:endc))                     ; this%riv_length_col       (:)   = 0._r8
     allocate(this%riv_depth_col        (begc:endc))                     ; this%riv_depth_col        (:)   = 0._r8
@@ -402,6 +405,8 @@ contains
     character(len=256) :: locfn                         ! local filename
     integer            :: nlevbed                       ! # of layers above bedrock
     integer            :: jfl                           ! surface-file soil layer index
+    real(r8)           :: wint                          ! linear interpolation weight between surface-file layers
+    real(r8)           :: om_tmp                        ! interpolated organic matter density (kg/m3)
     real(r8)           :: fdecay                        ! ASAP decay factor of soil properties below 1.5 m
     real(r8) ,pointer  :: gfld (:)                      ! read in - grid cell field
     integer            :: ipedof
@@ -619,14 +624,23 @@ contains
        allocate(gfld(bounds%begg:bounds%endg))
        call ncd_io(ncid=ncid, varname='FDEPTH', flag='read', data=gfld, dim1name=grlnd, readvar=readvar)
        if (.not. readvar) then
-          if (masterproc) write(iulog,*) 'FDEPTH not on surfdata file: using fdepth = 100 m'
-          gfld(:) = 100._r8
+          ! No FDEPTH map: use the published terrain-slope relation of Fan et al.
+          ! (2013, Science 339:940; also Fan & Miguez-Macho 2011),
+          !   f = 120 / (1 + 150*beta)   [m],  beta = tan(slope) [m/m],
+          ! i.e. ~120 m in flat lowlands and a few m on steep slopes. col_pp%topo_slope
+          ! is SLOPE [degrees] from the surface dataset (>= 0.2 deg).
+          ! (The cold-climate reduction of Fan et al. 2013 is not applied.)
+          if (masterproc) write(iulog,*) 'FDEPTH not on surfdata file: using f = 120/(1+150*tan(SLOPE)) m (Fan et al. 2013)'
+          do c = bounds%begc, bounds%endc
+             this%fdepth_col(c) = 120._r8 / (1._r8 + 150._r8*tan(col_pp%topo_slope(c)*SHR_CONST_PI/180._r8))
+          end do
+       else
+          do c = bounds%begc, bounds%endc
+             g = col_pp%gridcell(c)
+             this%fdepth_col(c) = gfld(g)
+             if (.not. (this%fdepth_col(c) > 0._r8)) this%fdepth_col(c) = 100._r8   ! missing or <= 0 (as ASAP)
+          end do
        end if
-       do c = bounds%begc, bounds%endc
-          g = col_pp%gridcell(c)
-          this%fdepth_col(c) = gfld(g)
-          if (.not. (this%fdepth_col(c) > 0._r8)) this%fdepth_col(c) = 100._r8   ! missing or <= 0 (as ASAP)
-       end do
        call LogColumnRange(bounds, 'FDEPTH [m]', this%fdepth_col(bounds%begc:bounds%endc))
 
        if (use_gw2river) then
@@ -753,21 +767,37 @@ contains
              ! Number of soil layers in hydrologically active columns = NLEV2BED
 	     nlevbed = col_pp%nlevbed(c)
              if (nlevsoi_user > 0 .or. nlevgrnd_user > 0) then
-                ! user layer structure: take each layer's texture and organic matter
-                ! from the surface-file layer containing its node depth; layers
-                ! deeper than the file use the deepest file layer
-                jfl = nlevsoifl
-                do j = 1, nlevsoifl
-                   if (zsoi(lev) <= zisoifl(j)) then
-                      jfl = j
-                      exit
-                   end if
-                end do
-                clay   = clay3d(g,ti,jfl)
-                sand   = sand3d(g,ti,jfl)
-                gravel = grvl3d(g,ti,jfl)
+                ! user layer structure: linearly interpolate texture and organic
+                ! matter in depth between the surface-file node depths (zsoifl,
+                ! the default ELM layers, ~4 m for 10 layers). Model layers above
+                ! the first file node use file layer 1; layers below the deepest
+                ! file node use the deepest file layer (e.g. the 10th).
+                if (zsoi(lev) <= zsoifl(1)) then
+                   clay   = clay3d(g,ti,1)
+                   sand   = sand3d(g,ti,1)
+                   gravel = grvl3d(g,ti,1)
+                   om_tmp = organic3d(g,ti,1)
+                else if (zsoi(lev) >= zsoifl(nlevsoifl)) then
+                   clay   = clay3d(g,ti,nlevsoifl)
+                   sand   = sand3d(g,ti,nlevsoifl)
+                   gravel = grvl3d(g,ti,nlevsoifl)
+                   om_tmp = organic3d(g,ti,nlevsoifl)
+                else
+                   jfl = 1
+                   do j = 1, nlevsoifl-1
+                      if (zsoi(lev) >= zsoifl(j) .and. zsoi(lev) < zsoifl(j+1)) then
+                         jfl = j
+                         exit
+                      end if
+                   end do
+                   wint   = (zsoi(lev) - zsoifl(jfl)) / (zsoifl(jfl+1) - zsoifl(jfl))
+                   clay   = (1._r8-wint)*clay3d(g,ti,jfl) + wint*clay3d(g,ti,jfl+1)
+                   sand   = (1._r8-wint)*sand3d(g,ti,jfl) + wint*sand3d(g,ti,jfl+1)
+                   gravel = (1._r8-wint)*grvl3d(g,ti,jfl) + wint*grvl3d(g,ti,jfl+1)
+                   om_tmp = (1._r8-wint)*organic3d(g,ti,jfl) + wint*organic3d(g,ti,jfl+1)
+                end if
                 if (lev <= nlevsoi) then
-                   om_frac = (organic3d(g,ti,jfl)/organic_max)**2._r8
+                   om_frac = (om_tmp/organic_max)**2._r8
                 else
                    om_frac = 0._r8
                 end if
@@ -873,12 +903,15 @@ contains
                 this%hksat_col(c,lev)  = uncon_frac*uncon_hksat + (perc_frac*om_frac)*om_hksat
 
                 ! ASAP reference conductivities (undecayed): top layer, and the
-                ! deepest layer whose node is at or above 1.5 m
+                ! deepest layer whose node is at or above 1.5 m; the ASAP
+                ! lateral anisotropy (klatfactor) follows the texture of that layer
                 if (lev == 1) then
                    this%hksat_top_ref_col(c) = this%hksat_col(c,lev)
                    this%hksat_lat_ref_col(c) = this%hksat_col(c,lev)
+                   this%klat_factor_col(c)   = AsapKlatFactor(sand, clay)
                 else if (zsoi(lev) <= 1.5_r8) then
                    this%hksat_lat_ref_col(c) = this%hksat_col(c,lev)
+                   this%klat_factor_col(c)   = AsapKlatFactor(sand, clay)
                 end if
 
                 ! ASAP (Miguez-Macho and Fan) decay of soil properties below 1.5 m
@@ -1036,6 +1069,65 @@ contains
     deallocate(zisoifl, zsoifl, dzsoifl)
 
   end subroutine InitCold
+
+  !------------------------------------------------------------------------
+  pure function AsapKlatFactor(sand, clay) result(kf)
+    !
+    ! !DESCRIPTION:
+    ! ASAP (Fan et al., 2007; Miguez-Macho et al., 2007; module_rootdepth.f90)
+    ! ratio of lateral to vertical saturated hydraulic conductivity, klatfactor,
+    ! of the USDA texture class of a soil with percent sand and clay. ASAP uses
+    ! the 12 LEAF-3/RAMS soil classes:
+    !   sand 2, loamy sand 3, sandy loam 4, silt loam 10, loam 12,
+    !   sandy clay loam 14, silty clay loam 20, clay loam 24, sandy clay 28,
+    !   silty clay 40, clay 48, (peat 48).
+    ! USDA 'silt' (no LEAF-3 class) is treated as silt loam.
+    !
+    ! !ARGUMENTS:
+    real(r8), intent(in) :: sand   ! percent sand
+    real(r8), intent(in) :: clay   ! percent clay
+    real(r8)             :: kf
+    !
+    ! !LOCAL VARIABLES:
+    real(r8) :: sa, cl, si
+    !-----------------------------------------------------------------------
+    sa = max(sand, 0._r8)
+    cl = max(clay, 0._r8)
+    si = max(100._r8 - sa - cl, 0._r8)
+
+    if (si + 1.5_r8*cl < 15._r8) then
+       kf = 2._r8                                   ! sand
+    else if (si + 2._r8*cl < 30._r8) then
+       kf = 3._r8                                   ! loamy sand
+    else if (cl >= 40._r8) then
+       if (si >= 40._r8) then
+          kf = 40._r8                               ! silty clay
+       else if (sa > 45._r8) then
+          kf = 28._r8                               ! sandy clay
+       else
+          kf = 48._r8                               ! clay
+       end if
+    else if (cl >= 35._r8 .and. sa > 45._r8) then
+       kf = 28._r8                                  ! sandy clay
+    else if (cl >= 27._r8) then
+       if (sa <= 20._r8) then
+          kf = 20._r8                               ! silty clay loam
+       else if (sa <= 45._r8) then
+          kf = 24._r8                               ! clay loam
+       else
+          kf = 14._r8                               ! sandy clay loam
+       end if
+    else if (cl >= 20._r8 .and. si < 28._r8 .and. sa > 45._r8) then
+       kf = 14._r8                                  ! sandy clay loam
+    else if (si >= 50._r8) then
+       kf = 10._r8                                  ! silt loam (and silt)
+    else if (cl >= 7._r8 .and. si >= 28._r8 .and. sa <= 52._r8) then
+       kf = 12._r8                                  ! loam
+    else
+       kf = 4._r8                                   ! sandy loam
+    end if
+
+  end function AsapKlatFactor
 
   !------------------------------------------------------------------------
   subroutine Restart(this, bounds, ncid, flag)

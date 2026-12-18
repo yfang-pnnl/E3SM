@@ -71,6 +71,7 @@ module controlMod
                         use_IM2_hillslope_hydrology, &
                         use_lateral_subsurface_flow, lateral_unsat_flow, &
                         lateral_hk_anisotropy, lateral_theta_watertable, lateral_deep_zwt, &
+                        lateral_hk_aniso_texture, &
                         nlevgrnd_user, nlevsoi_user, use_fdepth_decay, lateral_trans_method, &
                         use_gw2river, gw2river_bed_thickness, gw2river_max_rate, use_zwt0_init, &
                         use_lnd_rof_gw_exchange, &
@@ -375,7 +376,8 @@ contains
 
     namelist /elm_inparm/ &
          use_lateral_subsurface_flow, lateral_unsat_flow, &
-         lateral_hk_anisotropy, lateral_theta_watertable, lateral_deep_zwt
+         lateral_hk_anisotropy, lateral_theta_watertable, lateral_deep_zwt, &
+         lateral_hk_aniso_texture
 
     ! ASAP-style groundwater options
     namelist /elm_inparm/ &
@@ -1061,6 +1063,7 @@ contains
     call mpi_bcast (lateral_hk_anisotropy, 1, MPI_REAL8, 0, mpicom, ier)
     call mpi_bcast (lateral_theta_watertable, 1, MPI_LOGICAL, 0, mpicom, ier)
     call mpi_bcast (lateral_deep_zwt, 1, MPI_LOGICAL, 0, mpicom, ier)
+    call mpi_bcast (lateral_hk_aniso_texture, 1, MPI_LOGICAL, 0, mpicom, ier)
 
     ! ASAP-style groundwater options
     call mpi_bcast (nlevgrnd_user, 1, MPI_INTEGER, 0, mpicom, ier)
@@ -1188,6 +1191,7 @@ contains
        write(iulog,*) '    lateral_hk_anisotropy = ', lateral_hk_anisotropy
        write(iulog,*) '    lateral_theta_watertable = ', lateral_theta_watertable
        write(iulog,*) '    lateral_deep_zwt = ', lateral_deep_zwt
+       write(iulog,*) '    lateral_hk_aniso_texture = ', lateral_hk_aniso_texture
        write(iulog,*) '    lateral_trans_method = ', trim(lateral_trans_method)
        write(iulog,*) '    use_gw2river = ', use_gw2river
        if (use_gw2river) then

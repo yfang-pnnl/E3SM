@@ -320,7 +320,13 @@ contains
                      c_tri(fc,0,s) = -1._r8
                      r_tri(fc,0,s) = 0._r8
 
-                     conc_trcr(fc,nlevdecomp+1,s) = transport_ptr_list(i_type)%conc_ptr(c,nlevdecomp+1,s)
+                     ! guard against out-of-bounds read when nlevdecomp == nlevdecomp_full
+                     ! (e.g. nlevsoi_user == nlevgrnd_user with use_vertsoilc)
+                     if (nlevdecomp_full > nlevdecomp) then
+                        conc_trcr(fc,nlevdecomp+1,s) = transport_ptr_list(i_type)%conc_ptr(c,nlevdecomp+1,s)
+                     else
+                        conc_trcr(fc,nlevdecomp+1,s) = 0._r8
+                     end if
                      a_tri(fc,nlevdecomp+1,s) = -1._r8
                      b_tri(fc,nlevdecomp+1,s) = 1._r8
                      c_tri(fc,nlevdecomp+1,s) = 0._r8

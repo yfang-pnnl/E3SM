@@ -527,6 +527,7 @@ module ColumnDataType
     real(r8), pointer :: qflx_lateral_sat     (:)   => null() ! net lateral inflow in the saturated zone from neighboring grid cells (mm H2O /s)
     real(r8), pointer :: qflx_gw2riv          (:)   => null() ! groundwater discharge to the river (>= 0, part of qflx_drain) (mm H2O /s)
     real(r8), pointer :: qflx_riv2gw          (:)   => null() ! river seepage to the aquifer (>= 0) (mm H2O /s)
+    real(r8), pointer :: qflx_exfil           (:)   => null() ! groundwater exfiltration from a full column (>= 0, part of qflx_drain) (mm H2O /s)
     real(r8), pointer :: qflx_lnd2ocn         (:)   => null() ! lateral flux between water table and sea surface height (mm H2O/s)
     real(r8), pointer :: snow_sources         (:)   => null() ! snow sources (mm H2O/s)
     real(r8), pointer :: snow_sinks           (:)   => null() ! snow sinks (mm H2O/s)
@@ -5877,6 +5878,7 @@ contains
     allocate(this%qflx_lateral_sat       (begc:endc))             ; this%qflx_lateral_sat     (:)   = 0._r8
     allocate(this%qflx_gw2riv            (begc:endc))             ; this%qflx_gw2riv          (:)   = 0._r8
     allocate(this%qflx_riv2gw            (begc:endc))             ; this%qflx_riv2gw          (:)   = 0._r8
+    allocate(this%qflx_exfil             (begc:endc))             ; this%qflx_exfil           (:)   = 0._r8
     allocate(this%qflx_lnd2ocn           (begc:endc))             ; this%qflx_lnd2ocn         (:)   = spval
     allocate(this%snow_sources           (begc:endc))             ; this%snow_sources         (:)   = spval
     allocate(this%snow_sinks             (begc:endc))             ; this%snow_sinks           (:)   = spval
@@ -5966,6 +5968,10 @@ contains
        call hist_addfld1d (fname='QRIV2GW',  units='mm/s',  &
             avgflag='A', long_name='river seepage to the aquifer', &
             ptr_col=this%qflx_riv2gw, l2g_scale_type='veg')
+
+       call hist_addfld1d (fname='QEXFIL',  units='mm/s',  &
+            avgflag='A', long_name='groundwater exfiltration from saturated columns (part of QDRAI)', &
+            ptr_col=this%qflx_exfil, l2g_scale_type='veg')
     end if
 
     if (use_ocn_lnd_one_way) then

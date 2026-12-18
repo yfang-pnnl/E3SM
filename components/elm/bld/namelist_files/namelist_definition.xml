@@ -2086,7 +2086,10 @@ lateral subsurface flow (default 1.0). Must be positive.
 <entry id="lateral_theta_watertable" type="logical" category="default_settings"
        group="elm_inparm" valid_values="" value=".true." >
 If TRUE (default), diagnose the water table depth from soil moisture when
-use_lateral_subsurface_flow is TRUE.
+use_lateral_subsurface_flow is TRUE. If TRUE together with use_zwt0_init
+(with or without lateral flow), the water table depth in Drainage is capped
+at the bottom of the soil column, max(80 m, zi(nlevbed)), instead of the
+legacy 80 m, so that a ZWT0 cold start deeper than 80 m is kept.
 </entry>
 
 <entry id="lateral_deep_zwt" type="logical" category="default_settings"
@@ -2126,8 +2129,9 @@ boundaries.
        group="elm_inparm" value="-1" >
 Number of ground layers (overrides the default nlevgrnd). Unused if &lt;= 0
 (default). Requires soil_layer_thickness with exactly nlevgrnd values. Soil
-texture and organic matter of each layer are taken from the surface-dataset
-layer containing its node depth (the deepest file layer below the file).
+texture and organic matter of each layer are linearly interpolated in depth
+between the surface-dataset layer nodes (the first file layer above the first
+node and the deepest file layer below the deepest node).
 </entry>
 
 <entry id="nlevsoi_user" type="integer" category="elm_physics"
@@ -2144,7 +2148,20 @@ cost of the vertically resolved biogeochemistry grows with nlevsoi.
 If TRUE, decay hksat and watsat by f = max(min(exp((1.5-z)/fdepth),1),0.1)
 and scale sucsat by min(1/f,10) at layer nodes deeper than 1.5 m (Fan et al.,
 2007; ASAP SOILFLUXES). fdepth (m) is read from the surface-dataset field
-FDEPTH (100 m where missing or &lt;= 0). Default FALSE.
+FDEPTH (100 m where &lt;= 0). If FDEPTH is not on the surface dataset, it is
+computed from the terrain slope as fdepth = 120/(1+150*tan(SLOPE)) m
+(Fan et al., 2013). Default FALSE.
+</entry>
+
+<entry id="lateral_hk_aniso_texture" type="logical" category="elm_physics"
+       group="elm_inparm" valid_values="" value=".false." >
+With lateral_trans_method = 'asap': if TRUE, the lateral conductivity is
+K = klatfactor * hksat of the deepest layer with node &lt;= 1.5 m, where
+klatfactor is the ASAP texture-dependent lateral/vertical anisotropy of the
+USDA texture class of that layer (sand 2, loamy sand 3, sandy loam 4,
+silt loam 10, loam 12, sandy clay loam 14, silty clay loam 20, clay loam 24,
+sandy clay 28, silty clay 40, clay 48). lateral_hk_anisotropy is then not
+used for the saturated ASAP transmissivity. Default FALSE.
 </entry>
 
 <entry id="lateral_trans_method" type="char*16" category="elm_physics"

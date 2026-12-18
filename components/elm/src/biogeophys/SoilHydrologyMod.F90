@@ -1097,7 +1097,8 @@ contains
      use column_varcon    , only : icol_roof, icol_road_imperv, icol_road_perv
      use elm_varctl       , only : use_var_soil_thick, use_firn_percolation_and_compaction
      use elm_varctl       , only : use_subsurface_drainage, use_gw2river
-     use elm_varctl       , only : use_lateral_subsurface_flow, lateral_deep_zwt
+     use elm_varctl       , only : use_lateral_subsurface_flow, lateral_deep_zwt, lateral_theta_watertable
+     use elm_varctl       , only : use_zwt0_init
      use SoilWaterMovementMod, only : zengdecker_2009_with_var_soil_thick
      use pftvarcon        , only : rsub_top_globalmax
      use LandunitType     , only : lun_pp
@@ -1605,8 +1606,13 @@ contains
              end if! end of jwt if construct
 
              zwt(c) = max(0.0_r8,zwt(c))
-             if (use_lateral_subsurface_flow .and. lateral_deep_zwt) then
-                ! deep columns: cap at the soil-column bottom instead of 80 m
+             if ((use_lateral_subsurface_flow .and. lateral_deep_zwt) .or. &
+                 (use_zwt0_init .and. lateral_theta_watertable)) then
+                ! deep columns: cap at the soil-column bottom instead of 80 m, so that a
+                ! deep cold-start water table (ZWT0) is kept, also without lateral flow;
+                ! columns shallower than 80 m are still capped at 80 m. Requiring
+                ! use_zwt0_init keeps default runs (lateral_theta_watertable defaults
+                ! to .true.) unchanged.
                 zwt(c) = min(max(80._r8, zi(c,nlevbed)), zwt(c))
              else
                 zwt(c) = min(80._r8,zwt(c))
@@ -1637,7 +1643,8 @@ contains
                 end if
              enddo
              zwt(c) = max(0.0_r8,zwt(c))
-             if (use_lateral_subsurface_flow .and. lateral_deep_zwt) then
+             if ((use_lateral_subsurface_flow .and. lateral_deep_zwt) .or. &
+                 (use_zwt0_init .and. lateral_theta_watertable)) then
                 zwt(c) = min(max(80._r8, zi(c,nlevbed)), zwt(c))
              else
                 zwt(c) = min(80._r8,zwt(c))
@@ -1756,6 +1763,8 @@ contains
           ! groundwater discharge to the river (removed from the soil column in
           ! ApplySaturatedLateralFlux) goes to MOSART as subsurface runoff
           if (use_gw2river) qflx_drain(c) = qflx_drain(c) + col_wf%qflx_gw2riv(c)
+          ! exfiltration from columns filled to the surface (ApplySaturatedLateralFlux)
+          if (use_gw2river) qflx_drain(c) = qflx_drain(c) + col_wf%qflx_exfil(c)
 
           ! Set imbalance for snow capping
 

@@ -113,6 +113,7 @@ contains
 #ifdef MOAB_LATERAL
     use decompMod               , only : get_proc_bounds
     use elm_varctl              , only : lateral_unsat_flow, lateral_hk_anisotropy, lateral_theta_watertable
+    use elm_varctl              , only : lateral_hk_aniso_texture
     use elm_varctl              , only : lateral_trans_method
     use elm_varcon              , only : denh2o, denice
     use elm_varcon              , only : e_ice
@@ -221,8 +222,12 @@ contains
          nb = nlevbed(c)
          wt = col_pp%wtgcell(c)
          if (asap) then
-            ! ASAP LATERALFLOW4 kcell, with wtd = -zw
-            kl = lateral_hk_anisotropy * soilstate_vars%hksat_lat_ref_col(c)
+            ! ASAP LATERALFLOW4 kcell, with wtd = -zw; klat = slcons*klatfactor
+            if (lateral_hk_aniso_texture) then
+               kl = soilstate_vars%klat_factor_col(c) * soilstate_vars%hksat_lat_ref_col(c)
+            else
+               kl = lateral_hk_anisotropy * soilstate_vars%hksat_lat_ref_col(c)
+            end if
             if (zw(c) <= 1.5_r8) then
                tcol = kl * (soilstate_vars%fdepth_col(c) + 1.5_r8 - zw(c))
             else
@@ -443,7 +448,7 @@ contains
     !   d_rs = maxdepth - rd               depth of the river surface [m]
     !   cond = width*length*hydcon/gw2river_bed_thickness
     !   A: zwt <  d_rs           : q_out = min(cond*(d_rs-zwt)/A, gw2river_max_rate)
-    !   B: d_rs <= zwt < maxdepth: q_in  = max(min(min(cond*(zwt-d_rs)/A, max_rate), rd/dt), 0)*fr
+    !   B: d_rs <= zwt < maxdepth: q_in  = max(min(min(cond*(zwt-d_rs)/A, max_rate), fr*rd/dt), 0)
     !   C: zwt >= maxdepth       : q_in  = max(min(hksat_top_ref, rd/dt), 0)*fr
     !
     ! where A is the area of the cell's soil and crop columns (the river bed is
@@ -452,6 +457,11 @@ contains
     ! river water depth (from the MOSART main-channel volume with
     ! use_lnd_rof_gw_exchange, otherwise 0 so that B and C give 0). Cells with
     ! d_rs <= 0 (flooded) are skipped, as in ASAP.
+    !
+    ! In B, cond/A already carries the river-area fraction width*length/A, so fr
+    ! only converts the river-depth limit rd/dt (a depth over the river) to a
+    ! depth over A. ASAP GW2RIVER also multiplies the conductance term by fr,
+    ! which applies the fraction twice (flux ~ fr**2); that is not reproduced.
     !
     ! q_out is reduced by ice impedance (as SIMTOP) and limited so that the
     ! saturated zone can supply it together with the lateral outflow; q_in of a
@@ -588,9 +598,11 @@ contains
             ! the saturated zone must supply q_out together with any lateral outflow
             q_out = min(q_out, max(0.99_r8*avail/dtime + qflx_sat(c), 0._r8))
          else if (zw < maxd) then
-            ! B: connected, water table below the river surface; the river feeds the aquifer
+            ! B: connected, water table below the river surface; the river feeds the aquifer.
+            ! cap is already a rate over aaq (cond contains width*length), so only the
+            ! river-water limit rd/dt (a depth over the river area) is scaled by fr
             cap  = min(cond*(zw - d_rs)/aaq, gw2river_max_rate)
-            q_in = max(min(cap, rd*1.e3_r8/dtime), 0._r8)*fr
+            q_in = max(min(cap, fr*rd*1.e3_r8/dtime), 0._r8)
          else
             ! C: water table below the river bed, disconnected; infiltration at Ksat
             q_in = max(min(hk_top(c), rd*1.e3_r8/dtime), 0._r8)*fr
@@ -646,13 +658,17 @@ contains
     !   layers above it in turn, each up to its effective porosity, and the
     !   water table rises accordingly. Any inflow left when the column is full
     !   is added to the top layer, whose excess goes to surface runoff in
-    !   Drainage.
+    !   Drainage. With use_gw2river (no SIMTOP drainage), it instead leaves the
+    !   column as exfiltration (col_wf%qflx_exfil, added to qflx_drain in
+    !   Drainage), as at an ASAP seepage face; otherwise it would pond in h2osfc
+    !   and be re-infiltrated and evaporated in cells without a river.
     !
     ! The water table starts from zwt_lat, the one the fluxes were computed
     ! with. The applied flux is added to col_wf%qflx_lat_layer.
     !
     ! !USES:
     use elm_varcon , only : denice, watmin
+    use elm_varctl , only : use_gw2river
     !
     ! !ARGUMENTS:
     type(bounds_type)        , intent(in)    :: bounds
@@ -689,6 +705,7 @@ contains
       do fc = 1, num_hydrologyc
          c   = filter_hydrologyc(fc)
          nb  = nlevbed(c)
+         col_wf%qflx_exfil(c) = 0._r8
          tot = qflx_sat(c)*dtime
          if (tot == 0._r8) cycle
          zwt(c) = zwt_lat(c)
@@ -746,8 +763,13 @@ contains
                if (tot <= 0._r8) exit
             end do
             if (tot > 0._r8) then
-               h2osoi_liq(c,1) = h2osoi_liq(c,1) + tot
-               col_wf%qflx_lat_layer(c,1) = col_wf%qflx_lat_layer(c,1) + tot/dtime
+               if (use_gw2river .and. (col_pp%is_soil(c) .or. col_pp%is_crop(c))) then
+                  ! column saturated: the excess exfiltrates (seepage face) instead of ponding
+                  col_wf%qflx_exfil(c) = tot/dtime
+               else
+                  h2osoi_liq(c,1) = h2osoi_liq(c,1) + tot
+                  col_wf%qflx_lat_layer(c,1) = col_wf%qflx_lat_layer(c,1) + tot/dtime
+               end if
             end if
          end if
       end do

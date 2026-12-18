@@ -474,8 +474,9 @@ module elm_varctl
   logical , public :: use_lateral_subsurface_flow = .false.  ! lateral unsaturated and saturated flow between grid cells
   logical , public :: lateral_unsat_flow          = .true.   ! include lateral flow in the unsaturated zone
   real(r8), public :: lateral_hk_anisotropy       = 1._r8    ! ratio of horizontal to vertical hydraulic conductivity [-]
-  logical , public :: lateral_theta_watertable    = .true.   ! diagnose the water table from soil moisture
+  logical , public :: lateral_theta_watertable    = .true.   ! diagnose the water table from soil moisture (with lateral flow); with use_zwt0_init also replaces the 80 m zwt cap in Drainage by the soil-column bottom
   logical , public :: lateral_deep_zwt            = .false.  ! cap zwt at the soil-column bottom instead of 80 m (deep columns)
+  logical , public :: lateral_hk_aniso_texture    = .false.  ! saturated lateral K anisotropy from soil texture (ASAP klatfactor) instead of lateral_hk_anisotropy
 
   !-----------------------------------------------------------------------
   ! ASAP-style (Miguez-Macho and Fan) groundwater options; all off by default
